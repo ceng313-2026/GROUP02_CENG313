@@ -1,4 +1,3 @@
-
 """
 Data loading and preprocessing utilities.
 """
@@ -10,6 +9,7 @@ import pandas as pd
 
 META_COLS = ["date_id", "time_id", "symbol_id", "weight"]
 TARGET_COL = "responder_6"
+RESPONDER_COLS = [f"responder_{i}" for i in range(9)]
 
 
 def make_purged_splits(min_d, max_d, n_splits=4, purge_days=5, max_train_days=None):
@@ -24,7 +24,7 @@ def make_purged_splits(min_d, max_d, n_splits=4, purge_days=5, max_train_days=No
         splits.append({
             "fold": i,
             "train_range": (int(train_start), int(train_end)),
-            "val_range": (int(val_start), int(val_end))
+            "val_range": (int(val_start), int(val_end)),
         })
     return splits
 
@@ -49,9 +49,34 @@ def compute_training_stats_batched(lazy_df, train_range, cont_cols, batch_size=2
     return means, stds
 
 
+def add_lagged_responders_lazy(lazy_df, lag_cols=("responder_6", "responder_3", "responder_7")):
+    """
+    Aggregates previous-day responder stats per symbol_id and joins them
+    onto the next date_id (date_id + 1) to prevent any lookahead leakage.
+    """
+    daily_lags = (
+        lazy_df
+        .group_by(["date_id", "symbol_id"])
+        .agg([
+            *[pl.col(c).mean().cast(pl.Float32).alias(f"{c}_lag1_mean") for c in lag_cols],
+            *[pl.col(c).std().cast(pl.Float32).alias(f"{c}_lag1_std") for c in lag_cols],
+            *[pl.col(c).last().cast(pl.Float32).alias(f"{c}_lag1_last") for c in lag_cols],
+        ])
+        .with_columns((pl.col("date_id") + 1).alias("date_id"))
+    )
+    return lazy_df.join(daily_lags, on=["date_id", "symbol_id"], how="left")
+
+
 def build_standardized_zero_imputed_lazy(
-    lazy_df, date_range, cont_cols, disc_cols, means, stds,
-    clip_bound=10.0, filter_positive_weights=True
+    lazy_df,
+    date_range,
+    cont_cols,
+    disc_cols,
+    means,
+    stds,
+    clip_bound=10.0,
+    filter_positive_weights=True,
+    include_all_responders=False,
 ):
     d_min, d_max = date_range
     sub_lazy = lazy_df.filter((pl.col("date_id") >= d_min) & (pl.col("date_id") <= d_max))
@@ -70,12 +95,39 @@ def build_standardized_zero_imputed_lazy(
         for c in cont_cols
     ]
     disc_exprs = [pl.col(c).fill_null(0).cast(pl.Float32).alias(c) for c in disc_cols]
+
+    target_cols = RESPONDER_COLS if include_all_responders else [TARGET_COL]
+    target_exprs = [pl.col(c).fill_null(0.0).cast(pl.Float32) for c in target_cols]
+
     meta_exprs = [
         pl.col("date_id").cast(pl.Int16),
         pl.col("time_id").cast(pl.Int16),
         pl.col("symbol_id").fill_null(-1).cast(pl.Int16),
         pl.col("weight").fill_null(0.0).cast(pl.Float32),
-        pl.col(TARGET_COL).fill_null(0.0).cast(pl.Float32)
     ]
-    selected_cols = META_COLS + [TARGET_COL] + cont_cols + disc_cols
-    return sub_lazy.with_columns(cont_exprs + disc_exprs + meta_exprs).select(selected_cols)
+    selected_cols = META_COLS + target_cols + cont_cols + disc_cols
+    return sub_lazy.with_columns(cont_exprs + disc_exprs + meta_exprs + target_exprs).select(selected_cols)
+
+
+def build_gbdt_lazy(
+    lazy_df,
+    date_range,
+    feature_cols,
+    filter_positive_weights=True,
+):
+    """Lightweight float32 slice for tree models, preserving NaNs natively."""
+    d_min, d_max = date_range
+    sub_lazy = lazy_df.filter((pl.col("date_id") >= d_min) & (pl.col("date_id") <= d_max))
+    if filter_positive_weights:
+        sub_lazy = sub_lazy.filter(pl.col("weight") > 0)
+
+    feat_exprs = [pl.col(c).cast(pl.Float32) for c in feature_cols]
+    meta_exprs = [
+        pl.col("date_id").cast(pl.Int16),
+        pl.col("time_id").cast(pl.Int16),
+        pl.col("symbol_id").fill_null(-1).cast(pl.Int16),
+        pl.col("weight").fill_null(0.0).cast(pl.Float32),
+        pl.col(TARGET_COL).fill_null(0.0).cast(pl.Float32),
+    ]
+    selected_cols = META_COLS + [TARGET_COL] + feature_cols
+    return sub_lazy.with_columns(feat_exprs + meta_exprs).select(selected_cols)
