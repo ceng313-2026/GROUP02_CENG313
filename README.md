@@ -124,7 +124,54 @@ The reported experiments use 500,000 training observations and 100,000 held-out 
 
 ## Assignment 2: Proposed Solution
 
-This section will be updated when the proposed solution has been implemented and evaluated. It will describe the proposed method, its motivation, implementation details, validation setup and results.
+Building on the limitations identified in Assignment 1, `assignment2_solution.ipynb` develops a multi-stage improved solution targeting the non-stationary nature of financial time series, feature distribution shift and model diversity.
+
+### Method and Motivation
+
+The solution is improved iteratively across two main stages:
+
+1. **Initial Improvement (v1):** Introduced leakage-free daily lag-1 responder aggregations (`responder_6`, `responder_3`, `responder_7`), preserved native `NaN` handling for regularized GBDT models (LightGBM, XGBoost, CatBoost), added a 3-seed Multi-Task MLP predicting all 9 responders simultaneously, and combined them via a weighted ensemble (`Val Weighted R² = 0.00458`).
+2. **Final Upgraded Solution (v2):** Addressed the key bottlenecks limiting the v1 score by incorporating:
+   - **Recency weighting & Full Feature Engineering (FE):** Prioritized more recent market regimes and enriched the feature space for all three GBDT models (`LightGBM v2`, `XGBoost v2`, `CatBoost v2`).
+   - **Online Learning for Neural Architectures:** Upgraded the neural network branch to a **3-seed Denoising ResNet** and an **Intraday GRU** with **online learning** updates across validation days to adapt continuously to regime shifts.
+   - **Out-of-Time Ensemble Validation:** To prevent ensemble weight overfitting, ensemble weights are fitted strictly on the **first half** of the validation period and evaluated out-of-time on the **second half (2nd-Half Holdout)** as well as the full validation set.
+   - **Memory Optimization:** Engineered the pipeline to run cleanly within Google Colab T4 RAM limits (peak memory usage at finish: `6.03 GB / 13.61 GB`).
+     
+### Validation Setup
+
+- **Data Scope:** The 4 most recent partitions (`partition_id=6..9`, covering `date_id` `1098..1698`).
+- **Chronological Purged Split:** Training period `date_id` `1098–1542`, followed by a **5-day purge gap** (`1543–1547`), and validation period `date_id` `1548–1698` (~5.6M validation rows).
+- **Out-of-Time Ensemble Split:** Ensemble weights are learned on the first half of the validation period and evaluated strictly out-of-time on the **2nd-Half Holdout** split.
+
+### Results Comparison (Assignment 1 vs. Assignment 2)
+
+| Stage | Model | Val Weighted $R^2$ | 2nd-Half Holdout $R^2$ |
+|---|---|---:|---:|
+| Part 1 Baseline | Zero baseline | 0.00000 | 0.00000 |
+| Part 1 Baseline | LightGBM (default) | 0.00220 | — |
+| Part 2 Previous (v1) | CatBoost (Tuned + Lags) | 0.00231 | — |
+| Part 2 Previous (v1) | Weighted Ensemble (GBDT + MLP) | 0.00458 | — |
+| Part 2 Upgraded (v2) | LightGBM v2 (Recency + Full FE) | 0.00385 | 0.00337 |
+| Part 2 Upgraded (v2) | XGBoost v2 (Recency + Full FE) | 0.00380 | 0.00336 |
+| Part 2 Upgraded (v2) | CatBoost v2 (Recency + Full FE) | 0.00289 | 0.00283 |
+| Part 2 Upgraded (v2) | Denoising ResNet 3-seed (Offline) | 0.00408 | 0.00361 |
+| Part 2 Upgraded (v2) | Intraday GRU (Online) | 0.00578 | 0.00503 |
+| Part 2 Upgraded (v2) | Denoising ResNet 3-seed (Online) | 0.00648 | 0.00524 |
+| **Part 2 Upgraded (v2)** | **Out-of-Time Ensemble (GBDT + Online NN/GRU)** | **0.00824** | **0.00700** |
+
+**Learned Out-of-Time Ensemble Weights** (fitted on 1st half of validation; weight sum / shrinkage = `1.5322`):
+
+- **Denoising ResNet 3-seed (Online):** `0.5456`
+- **Intraday GRU (Online):** `0.4033`
+- **LightGBM v2 (Recency + Full FE):** `0.2094`
+- **XGBoost v2 (Recency + Full FE):** `0.2039`
+- **CatBoost v2 (Recency + Full FE):** `0.1700`
+
+### Key Findings
+
+1. **Substantial Gain over Baselines:** The final Out-of-Time Ensemble reaches **`0.00824`** on Full Validation (**3.75x** the Assignment 1 LightGBM baseline of `0.00220`, and **+80%** over the v1 ensemble of `0.00458`). On the leakage-free **2nd-Half Holdout**, it achieves **`0.00700`**.
+2. **Impact of Online Learning:** Comparing the exact same 3-seed Denoising ResNet architecture offline (`0.00408`, holdout `0.00361`) vs. online (`0.00648`, holdout `0.00524`) demonstrates a **+58.8%** boost on full validation (**+45.2%** on holdout), confirming that adapting to shifting market regimes is critical.
+3. **Model Diversity & Temporal Stability:** Combining online neural models (Denoising ResNet + Intraday GRU) with recency-weighted GBDTs (LightGBM, XGBoost, CatBoost) consistently outperforms every individual model across the 10-day moving average timeline, remaining positive even during volatile periods where single models approach or dip below zero.
 
 ## Current Repository Structure
 
@@ -134,17 +181,15 @@ GROUP02_CENG313/
 ├── requirements.txt
 ├── .gitignore
 ├── assignment1_eda_baseline.ipynb
-├── assignment2_solution.ipynb        (to be added for Assignment 2)
+├── assignment2_solution.ipynb       
 ├── src/
 │   ├── __init__.py
 │   ├── data.py
 │   ├── models.py
 │   └── utils.py
-├── data/                             (not committed)
-└── submissions/                      (submission score screenshots)
+├── data/                            
+└── submissions/                      
 ```
-
-The repository must not contain downloaded competition data or other large data files. Reusable code belongs in `src/`, rather than being duplicated only inside notebook cells.
 
 ## How to Run the Notebooks
 
@@ -157,6 +202,14 @@ The repository must not contain downloaded competition data or other large data 
 
 A T4 GPU runtime should be selected in Colab. The baseline implementations should be run using the runtime configuration documented in the notebook.
 
+### Assignment 2
+
+1. Open `assignment2_solution.ipynb` in [Google Colab](https://colab.research.google.com/) and select a **T4 GPU** runtime (`Runtime -> Change runtime type -> T4 GPU`).
+2. Configure Kaggle credentials in Colab Secrets (`KAGGLE_USERNAME` and `KAGGLE_KEY`).
+3. Run the notebook cells in order:
+   - The setup cells automatically clone/pull the repository, install required dependencies (`polars`, `pyarrow`, `lightgbm`, `xgboost`, `catboost`, `torch`), and download the 4 most recent competition partitions (`partition_id=6..9`) into `/content/jane_street_data/`.
+   - The subsequent cells import reusable utilities from `src/`, perform feature engineering, train the GBDT and Online Neural Network (Denoising ResNet & Intraday GRU) models, fit the Out-of-Time Ensemble, and generate the comparison tables and moving-average performance plot.
+
 ## Progress Logs
 
 - **October 2026:** Formed Group 02, selected the Jane Street Real-Time Market Data Forecasting competition and initialized the project repository.
@@ -164,9 +217,14 @@ A T4 GPU runtime should be selected in Colab. The baseline implementations shoul
 - **November 11, 2026:** Analyzed the `responder_6` and `weight` distributions, designed chronological purged splits and prepared the Fold 4 data.
 - **November 12–13, 2026:** Implemented reusable utilities and baseline model components; evaluated Zero, Ridge, LightGBM and CatBoost baselines; documented the held-out validation strategy for the closed competition.
 - **November 13, 2026:** Wrote the data overview and conclusion, organized the notebook into the seven required sections and updated the README.
+- **December 25, 2026:** Extended `src/data.py` with a GBDT loader, multi-task targets, and lag-1 responder features; implemented `MultiTaskMLPModel` and `_TabularMLP` classes; enhanced weighted R² evaluation utilities and evaluated the Assignment 2 GBDT + Multi-Task MLP ensemble with regime stability analysis.
+- **December 30, 2026:** Executed the memory-optimized upgraded `assignment2_solution.ipynb` pipeline (6.03 GB RAM used) featuring GBDT v2 models (Recency + Full FE), online 3-seed Denoising ResNet, Intraday GRU, and an Out-of-Time Ensemble achieving `0.00824` full validation and `0.00700` 2nd-half holdout Weighted R²; updated `README.md` with final Assignment 2 results and execution instructions; and pushed the executed notebook with saved outputs under the `assignment2` tag.
 
 ## Kaggle Submission History
 
-No Kaggle submission is reported for Assignment 1.
+**Competition closed — evaluated on a held-out split.** All results are reported using our local chronological purged held-out evaluation strategy:
+
+- **Assignment 1 (Baseline):** Best held-out Weighted $R^2$ is `0.002207` (LightGBM).
+- **Assignment 2 (Proposed Solution):** Best Full Validation Weighted $R^2$ is **`0.00824`** and strict **2nd-Half Holdout Weighted $R^2$ is `0.00700`** (Out-of-Time Ensemble: GBDTs + Online Denoising ResNet + Online Intraday GRU).
 
 **Competition closed — evaluated on a held-out split.** The baseline results are reported using the local purged held-out evaluation strategy described above in "**Validation Strategy for the Closed Competition**". The best held-out weighted R² is `0.002207` (LightGBM).
